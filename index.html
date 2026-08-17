@@ -1,0 +1,1356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    name="description"
+    content="Interactive browser gravity lab with random planetary systems, moons, comets, collisions, and orbit diagnostics."
+  />
+  <title>Gravity & Comet Simulator</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: system-ui, sans-serif;
+      background: #050510;
+      color: #f5f5f5;
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #sidebar {
+      width: 320px;
+      padding: 12px;
+      box-sizing: border-box;
+      background: #101018;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      border-right: 1px solid #222;
+      overflow-y: auto;
+    }
+    #canvasContainer {
+      flex: 1;
+      min-width: 0;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+    #simCanvas {
+      flex: 1;
+      background: radial-gradient(circle at center, #050515 0, #05050a 60%, #000 100%);
+      display: block;
+    }
+    #debugPanel {
+      height: 160px;
+      overflow: auto;
+      background: rgba(0, 0, 0, 0.7);
+      font-family: "SF Mono", Menlo, Monaco, monospace;
+      font-size: 11px;
+      padding: 6px;
+      margin: 0;
+      border-top: 1px solid #222;
+      white-space: pre;
+    }
+    h2 {
+      margin: 0 0 4px;
+      font-size: 16px;
+    }
+    .control-group {
+      border-radius: 8px;
+      background: #181820;
+      padding: 8px;
+      border: 1px solid #252538;
+    }
+    .control-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 4px 0;
+      font-size: 12px;
+    }
+    label {
+      font-size: 12px;
+    }
+    input[type="range"] {
+      width: 100%;
+    }
+    input[type="number"] {
+      width: 80px;
+      background: #05050a;
+      border: 1px solid #333;
+      color: #eee;
+      border-radius: 4px;
+      padding: 2px 4px;
+      font-size: 11px;
+    }
+    button {
+      background: #2b5cff;
+      color: #fff;
+      border: none;
+      padding: 6px 10px;
+      margin-right: 6px;
+      font-size: 12px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: #303040;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11px;
+    }
+    th, td {
+      padding: 2px 4px;
+      text-align: left;
+    }
+    th {
+      font-weight: 600;
+      color: #ccc;
+    }
+    #statusLine {
+      font-size: 11px;
+      color: #bbb;
+    }
+    @media (max-width: 800px) {
+      body {
+        height: auto;
+        min-height: 100vh;
+        overflow: auto;
+        flex-direction: column;
+      }
+      #sidebar {
+        width: 100%;
+        border-right: 0;
+        border-bottom: 1px solid #222;
+      }
+      #canvasContainer {
+        height: 70vh;
+        min-height: 520px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="sidebar">
+    <div class="control-group">
+      <h2>Gravity Lab</h2>
+      <div id="statusLine">Status: ready</div>
+    </div>
+
+    <div class="control-group">
+      <div class="control-row">
+        <label for="timeScale">Time scale</label>
+        <span id="timeScaleLabel">1x</span>
+      </div>
+      <input id="timeScale" type="range" min="0.1" max="10" step="0.1" value="1">
+      <div class="control-row">
+        <label><input id="curvatureToggle" type="checkbox"> Show curvature</label>
+      </div>
+    </div>
+<div class="control-row">
+  <label for="curvatureIntensity">Curvature intensity</label>
+  <span id="curvatureIntensityLabel">8x</span>
+</div>
+<input id="curvatureIntensity" type="range" min="1" max="20" step="1" value="8">
+
+    <div class="control-group">
+      <div class="control-row">
+        <button id="startBtn">Start</button>
+        <button id="restartBtn" class="secondary">Restart</button>
+      </div>
+      <div class="control-row">
+        <button id="randomBtn" class="secondary">New random system</button>
+      </div>
+    </div>
+
+    <div class="control-group">
+      <h2>Masses</h2>
+      <div style="font-size: 11px; color: #aaa; margin-bottom: 4px;">
+        Edit masses before pressing <b>Start</b>. Orbits are recomputed at start.
+      </div>
+      <table>
+        <thead>
+          <tr><th>Body</th><th>Mass</th></tr>
+        </thead>
+        <tbody id="massTableBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="canvasContainer">
+    <canvas id="simCanvas"></canvas>
+    <pre id="debugPanel"></pre>
+  </div>
+
+<script>
+class Vec2 {
+  constructor(x = 0, y = 0) { this.x = x; this.y = y; }
+  copy() { return new Vec2(this.x, this.y); }
+}
+
+class Body {
+  constructor({ id, name, type, mass, radius, color, position, velocity, parentId = null }) {
+    this.id = id;
+    this.name = name;
+    this.type = type;
+    this.mass = mass;
+    this.radius = radius;
+    this.color = color;
+    this.position = position || new Vec2();
+    this.velocity = velocity || new Vec2();
+    this.acceleration = new Vec2();
+    // for comets: persistent path (sim coordinates)
+    this.trail = [];
+    this.parentId = parentId;   // for moons, which body they orbit
+  }
+}
+
+const CONFIG = {
+  G: 10.0,
+  baseDt: 1/60,
+  maxDt: 0.1,
+  planetCountRange: [3, 7],
+  starMassRange: [800, 1500],
+  planetMassRange: [0.5, 15],
+  planetRadiusRange: [6, 16],
+  orbitRadiusRange: [80, 350],
+  minOrbitSpacing: 40,
+   cometMass: 0.01,          // lighter
+  cometRadius: 2,           // visually smaller
+  cometVelocityScale: 0.18, // slower launch from drag
+  cometMaxTrailPoints: 3000,
+  curvatureVisualScale: 8.0,  // purely visual exaggeration
+  curvatureGamma: 0.6,        // < 1 => boosts subtle differences
+  curvatureMaxDepth: 200,      // you can tweak this up/down
+  gridStepPx: 10,          // spacing between grid lines in pixels
+  gridSamplesPerLine: 100,  // how many points per grid line for smooth curves
+  gridWarpStrength: 0.9,   // overall warp intensity (tune by eye)
+  gridMaxWarpPx: 30,
+  gridMinMassForWarp: 1.0,   // only bodies with mass >= this affect the grid
+
+  moonMassFractionRange: [0.005, 0.02],      // 0.5%–2% of parent mass
+  moonRadiusFactorRange: [0.05, 0.08],       // 15%–30% of parent radius
+  moonOrbitRadiusFactorRange: [1.5, 2.0],    // 1.5–3× parent radius (sim units)
+  moonMaxFractionOfParentStarDist: 0.25
+};
+
+const state = {
+  bodies: [],
+  star: null,
+  timeScale: 1,
+  isRunning: false,
+  lastTimestamp: 0,
+  showCurvature: false,
+  collisionInfo: null,
+  dragStart: null,
+  dragCurrent: null,
+  cometPreviewPoints: null,
+};
+
+let canvas, ctx;
+let debugPanel;
+let statusLine;
+let scale; // sim-units to pixels
+let centerX, centerY;
+let nextBodyId = 1;
+
+// UI elements
+let timeScaleSlider, timeScaleLabel, startBtn, restartBtn, randomBtn;
+let curvatureToggle, curvatureIntensitySlider, curvatureIntensityLabel;
+let massTableBody;
+
+// ---------- Physics ----------
+function mergeBodies(a, b) {
+  // total mass
+  const mass = a.mass + b.mass;
+
+  // center of mass position
+  const posX = (a.position.x * a.mass + b.position.x * b.mass) / mass;
+  const posY = (a.position.y * a.mass + b.position.y * b.mass) / mass;
+
+  // velocity from conservation of linear momentum
+  const velX = (a.velocity.x * a.mass + b.velocity.x * b.mass) / mass;
+  const velY = (a.velocity.y * a.mass + b.velocity.y * b.mass) / mass;
+
+  // radius: approximate area additivity -> r_new^2 = r1^2 + r2^2
+  const radius = Math.sqrt(a.radius * a.radius + b.radius * b.radius);
+
+  // type & color rules:
+  // - if either is star => star survives
+  // - else if either is planet => planet
+  // - else comet
+  let type, color, name;
+  if (a.type === "star" || b.type === "star") {
+    type = "star";
+    color = a.type === "star" ? a.color : b.color;
+    name = "Star";
+  } else if (a.type === "planet" || b.type === "planet" || a.type === "moon"   || b.type === "moon") {
+    type = "planet";
+    // inherit color and name from the more massive one
+    const primary = a.mass >= b.mass ? a : b;
+    color = primary.color;
+    name = primary.name;
+  } else {
+    type = "comet";
+    const primary = a.mass >= b.mass ? a : b;
+    color = primary.color;
+    name = primary.name;
+  }
+
+  const merged = new Body({
+    id: nextBodyId++,
+    name,
+    type,
+    mass,
+    radius,
+    color,
+    position: new Vec2(posX, posY),
+    velocity: new Vec2(velX, velY)
+  });
+
+  // merge trails if they exist
+  merged.trail = [
+    ...(a.trail || []),
+    ...(b.trail || [])
+  ].slice(-CONFIG.cometMaxTrailPoints);
+
+  // If star involved, update state.star reference
+  if (type === "star") {
+    state.star = merged;
+  }
+
+  return merged;
+}
+
+function clampCometVelocityToReasonable(vel, positionSim) {
+  if (!state.star) return vel;
+
+  const dx = positionSim.x - state.star.position.x;
+  const dy = positionSim.y - state.star.position.y;
+  const r = Math.sqrt(dx * dx + dy * dy) || 1e-6;
+
+  const mu = CONFIG.G * state.star.mass;
+  const vCirc = Math.sqrt(mu / r); // circular orbit speed around star
+
+  const vx = vel.x;
+  const vy = vel.y;
+  const vMag = Math.sqrt(vx * vx + vy * vy) || 1e-6;
+
+  const maxFactor = 1.5;       // allow some hyperbolic escapes, but not insane
+  const vMax = maxFactor * vCirc;
+
+  if (vMag > vMax) {
+    const scaleFactor = vMax / vMag;
+    return new Vec2(vx * scaleFactor, vy * scaleFactor);
+  }
+  return vel;
+}
+
+
+function computeGravityOnBody(body, others, G) {
+  // reset acceleration
+  body.acceleration.x = 0;
+  body.acceleration.y = 0;
+
+  for (const o of others) {
+    if (o === body) continue;
+    const dx = o.position.x - body.position.x;
+    const dy = o.position.y - body.position.y;
+    const distSq = dx*dx + dy*dy;
+    const dist = Math.sqrt(distSq) || 1e-6;
+    const aMag = G * o.mass / distSq;
+    body.acceleration.x += aMag * dx / dist;
+    body.acceleration.y += aMag * dy / dist;
+  }
+}
+
+
+function computeGravity(bodies, G) {
+  for (const b of bodies) {
+    b.acceleration.x = 0;
+    b.acceleration.y = 0;
+  }
+  const n = bodies.length;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const bi = bodies[i];
+      const bj = bodies[j];
+      const dx = bj.position.x - bi.position.x;
+      const dy = bj.position.y - bi.position.y;
+      const distSq = dx*dx + dy*dy;
+      const dist = Math.sqrt(distSq) || 1e-6;
+      const forceMag = G * bi.mass * bj.mass / distSq;
+      const fx = forceMag * dx / dist;
+      const fy = forceMag * dy / dist;
+      bi.acceleration.x += fx / bi.mass;
+      bi.acceleration.y += fy / bi.mass;
+      bj.acceleration.x -= fx / bj.mass;
+      bj.acceleration.y -= fy / bj.mass;
+    }
+  }
+}
+
+function integrate(bodies, dt) {
+  for (const b of bodies) {
+    b.velocity.x += b.acceleration.x * dt;
+    b.velocity.y += b.acceleration.y * dt;
+    b.position.x += b.velocity.x * dt;
+    b.position.y += b.velocity.y * dt;
+  }
+}
+
+function resolveCollisions(bodies) {
+  let mergedAny = false;
+
+  outer: while (true) {
+    const n = bodies.length;
+    let mergedInThisPass = false;
+
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const bi = bodies[i];
+        const bj = bodies[j];
+        const dx = bj.position.x - bi.position.x;
+        const dy = bj.position.y - bi.position.y;
+        const distSq = dx*dx + dy*dy;
+        const minDist = bi.radius + bj.radius;
+        if (distSq <= minDist * minDist) {
+          // merge them
+          const merged = mergeBodies(bi, bj);
+
+          // remove higher index first
+          bodies.splice(j, 1);
+          bodies.splice(i, 1);
+          bodies.push(merged);
+
+          mergedAny = true;
+          mergedInThisPass = true;
+          // restart search with new list
+          continue outer;
+        }
+      }
+    }
+
+    if (!mergedInThisPass) break;
+  }
+
+  if (mergedAny) {
+    // rebuild mass UI to reflect new bodies
+    buildMassTable();
+    statusLine.textContent = "Status: bodies merged after collision.";
+  }
+}
+
+function setStableOrbitAroundBody(center, satellite, G) {
+  const dx = satellite.position.x - center.position.x;
+  const dy = satellite.position.y - center.position.y;
+  const R = Math.sqrt(dx * dx + dy * dy) || 1e-6;
+
+  const mu = G * (center.mass + satellite.mass);
+  const vMag = Math.sqrt(mu / R);
+
+  const rx = dx / R;
+  const ry = dy / R;
+
+  const sign = Math.random() < 0.5 ? 1 : -1;
+  const tx = -ry * sign;
+  const ty = rx * sign;
+
+  // IMPORTANT: add center's current velocity
+  satellite.velocity.x = center.velocity.x + vMag * tx;
+  satellite.velocity.y = center.velocity.y + vMag * ty;
+}
+
+
+function setStableOrbitsAroundStar(star, planets, G) {
+  for (const p of planets) {
+    if (p.type === "star") continue;
+    const dx = p.position.x - star.position.x;
+    const dy = p.position.y - star.position.y;
+    const R = Math.sqrt(dx*dx + dy*dy) || 1e-6;
+    const mu = G * (star.mass + p.mass);
+    const vMag = Math.sqrt(mu / R);
+    const rx = dx / R;
+    const ry = dy / R;
+    const sign = Math.random() < 0.5 ? 1 : -1;
+    const tx = -ry * sign;
+    const ty = rx * sign;
+    p.velocity.x = vMag * tx;
+    p.velocity.y = vMag * ty;
+
+    // Optional: small random tweak to eccentricity
+    const jitter = (Math.random() - 0.5) * 0.1;
+    p.velocity.x *= (1 + jitter);
+    p.velocity.y *= (1 + jitter);
+  }
+}
+
+// ---------- World generation ----------
+
+function randRange(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+function generateRandomSystem() {
+  state.bodies.length = 0;
+  state.collisionInfo = null;
+  nextBodyId = 1;
+
+  // Star
+  const starMass = randRange(CONFIG.starMassRange[0], CONFIG.starMassRange[1]);
+  const starColor = "rgb(255, 255, 200)";
+  const star = new Body({
+    id: nextBodyId++,
+    name: "Star",
+    type: "star",
+    mass: starMass,
+    radius: 20,
+    color: starColor,
+    position: new Vec2(0, 0),
+    velocity: new Vec2(0, 0)
+  });
+  state.star = star;
+  state.bodies.push(star);
+
+  // Planets
+const planetCount = Math.floor(randRange(CONFIG.planetCountRange[0], CONFIG.planetCountRange[1] + 1));
+const planetColors = ["#72d0ff", "#91ff9a", "#ffb369", "#ff7f7f", "#c2b3ff", "#eaff72", "#a8ffe6"];
+
+const planets = [];
+
+for (let i = 0; i < planetCount; i++) {
+  let r, planetRadius, angle;
+  let tries = 0;
+
+  while (true) {
+    tries++;
+    if (tries > 200) {
+      // give up, fewer planets is fine
+      break;
+    }
+
+    // orbit radius in simulation units
+    r = randRange(CONFIG.orbitRadiusRange[0], CONFIG.orbitRadiusRange[1]);
+
+    // visual radius in pixels
+    planetRadius = randRange(CONFIG.planetRadiusRange[0], CONFIG.planetRadiusRange[1]);
+
+    // basic min spacing in sim units (still keep the old rule as a baseline)
+    let ok = true;
+    for (const other of planets) {
+      if (Math.abs(other.orbitRadius - r) < CONFIG.minOrbitSpacing) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+
+    // extra safety: check actual visual separation in pixels
+
+    // 1) star vs planet
+    const safetyFactor = 2.0; // >1 gives room for mild eccentricity
+    const starEdgePx = star.radius + planetRadius;
+    const starSeparationPx = r * scale; // center-to-center in pixels (star at origin)
+    if (starSeparationPx < starEdgePx * safetyFactor) {
+      continue; // too close to star visually
+    }
+
+    // 2) this planet vs existing planets
+    for (const other of planets) {
+      const radialSepPx = Math.abs(other.orbitRadius - r) * scale;
+      const edgeSepPx = (planetRadius + other.radiusPx) * safetyFactor;
+      if (radialSepPx < edgeSepPx) {
+        ok = false;
+        break;
+      }
+    }
+
+    if (!ok) continue;
+
+    // if we got here, r and planetRadius are acceptable
+    angle = randRange(0, Math.PI * 2);
+    break;
+  }
+
+  if (tries > 200) {
+    // could not place this planet without collisions; skip it
+    continue;
+  }
+
+  const x = r * Math.cos(angle);
+  const y = r * Math.sin(angle);
+  const mass = randRange(CONFIG.planetMassRange[0], CONFIG.planetMassRange[1]);
+  const color = planetColors[i % planetColors.length];
+
+  const planet = new Body({
+    id: nextBodyId++,
+    name: "Planet " + (planets.length + 1),
+    type: "planet",
+    mass,
+    radius: planetRadius,
+    color,
+    position: new Vec2(x, y),
+    velocity: new Vec2(0, 0)
+  });
+
+  planets.push({ body: planet, orbitRadius: r, radiusPx: planetRadius });
+  state.bodies.push(planet);
+}
+
+
+  buildMassTable();
+  statusLine.textContent = "Status: system generated (edit masses, then Start).";
+}
+
+function addMoonToBody(body) {
+  if (body.type === "star") {
+    statusLine.textContent = "Status: moons can only be added to non-star bodies.";
+    return;
+  }
+
+  const massFrac = randRange(
+    CONFIG.moonMassFractionRange[0],
+    CONFIG.moonMassFractionRange[1]
+  );
+  const mass = Math.max(0.01, body.mass * massFrac);
+
+  const radiusFactor = randRange(
+    CONFIG.moonRadiusFactorRange[0],
+    CONFIG.moonRadiusFactorRange[1]
+  );
+  const radius = Math.max(2, body.radius * radiusFactor);
+
+  const parentRadiusSim = body.radius / scale;
+const orbitFactor = randRange(
+  CONFIG.moonOrbitRadiusFactorRange[0],
+  CONFIG.moonOrbitRadiusFactorRange[1]
+);
+let orbitRadius = parentRadiusSim * orbitFactor;
+
+// also bound by a fraction of the planet's distance to the star
+if (state.star) {
+  const dxs = body.position.x - state.star.position.x;
+  const dys = body.position.y - state.star.position.y;
+  const parentStarDist = Math.sqrt(dxs * dxs + dys * dys) || 1e-6;
+  const maxOrbit = parentStarDist * CONFIG.moonMaxFractionOfParentStarDist;
+  if (orbitRadius > maxOrbit) orbitRadius = maxOrbit;
+} 
+
+  const angle = randRange(0, Math.PI * 2);
+  const x = body.position.x + orbitRadius * Math.cos(angle);
+  const y = body.position.y + orbitRadius * Math.sin(angle);
+
+  const moon = new Body({
+    id: nextBodyId++,
+    name: `${body.name} – Moon ${nextBodyId}`,
+    type: "moon",
+    mass,
+    radius,
+    color: "#cccccc",
+    position: new Vec2(x, y),
+    velocity: new Vec2(0, 0),
+    parentId: body.id         // remember who we orbit
+  });
+
+  // Give it an orbit based on the body's *current* velocity
+  setStableOrbitAroundBody(body, moon, CONFIG.G);
+
+  state.bodies.push(moon);
+  buildMassTable();
+  statusLine.textContent = `Status: added moon to ${body.name}.`;
+}
+
+
+// ---------- Debug panel & orbital calculations ----------
+
+function computeDebugInfo() {
+  const lines = [];
+  const star = state.star;
+  if (!star) return "";
+  const G = CONFIG.G;
+
+  lines.push("Bodies:");
+  for (const b of state.bodies) {
+    const vx = b.velocity.x;
+    const vy = b.velocity.y;
+    const speed = Math.sqrt(vx*vx + vy*vy);
+    let line = `${b.name.padEnd(10)} | type=${b.type.padEnd(6)} | m=${b.mass.toFixed(2).padStart(6)} | speed=${speed.toFixed(2).padStart(6)}`;
+
+    if (b !== star) {
+      const dx = b.position.x - star.position.x;
+      const dy = b.position.y - star.position.y;
+      const r = Math.sqrt(dx*dx + dy*dy) || 1e-6;
+      const dot = dx*vx + dy*vy;
+      const mu = G * (star.mass + b.mass);
+      // specific angular momentum scalar (z-component)
+      const h = dx*vy - dy*vx;
+      const v2 = vx*vx + vy*vy;
+      // Eccentricity magnitude from scalar formula:
+      // e = sqrt(1 + 2 E h^2 / mu^2) with specific energy E = v^2/2 - mu/r
+      const energy = v2/2 - mu / r;
+      let e = Math.sqrt(1 + 2 * energy * h*h / (mu*mu));
+      if (!Number.isFinite(e)) e = 0;
+      const ke = 0.5 * b.mass * v2;
+      const pe = -G * star.mass * b.mass / r;
+      line += ` | r=${r.toFixed(1).padStart(6)} | e=${e.toFixed(3)} | KE=${ke.toFixed(1)} | PE=${pe.toFixed(1)}`;
+    }
+
+    lines.push(line);
+  }
+
+  if (state.collisionInfo) {
+    lines.push("");
+  lines.push("Collisions: merged inelastic; total bodies = " + state.bodies.length);
+  }
+
+  return lines.join("\n");
+}
+
+// ---------- Rendering ----------
+function renderWarpedGrid() {
+  if (!state.bodies.length) return;
+
+  const bodies = state.bodies;
+  const step = CONFIG.gridStepPx;
+  const samples = CONFIG.gridSamplesPerLine;
+  const warpStrength = CONFIG.gridWarpStrength;
+  const maxWarp = CONFIG.gridMaxWarpPx;
+
+  // helper: compute warped screen point for a given screen (x0,y0)
+  function warpedPoint(x0, y0) {
+    // convert original screen point to sim space
+    const pSim = screenToSim(x0, y0);
+
+    let warpX = 0;
+    let warpY = 0;
+
+    for (const b of bodies) {
+      // ignore very small-mass bodies (e.g. comets) to keep the view clean
+      if (b.mass < CONFIG.gridMinMassForWarp) continue;
+
+      // position difference in sim coordinates
+      const dx = pSim.x - b.position.x;
+      const dy = pSim.y - b.position.y;
+      let r = Math.sqrt(dx * dx + dy * dy) + 1e-6;
+
+      // convert body radius (pixels) to sim units and clamp distance
+      const minR = (b.radius || 0) / scale + 10;
+      if (r < minR) r = minR;
+
+      // magnitude of warp contribution ~ GM / r
+      let contrib = warpStrength * (CONFIG.G * b.mass / r);
+
+      // direction towards this body in screen space
+      const bScreen = simToScreen(b.position);
+      const dirX = bScreen.x - x0;
+      const dirY = bScreen.y - y0;
+      const len = Math.sqrt(dirX * dirX + dirY * dirY) || 1e-6;
+      const ux = dirX / len;
+      const uy = dirY / len;
+
+      // accumulate vector warp from all massive bodies
+      warpX += ux * contrib;
+      warpY += uy * contrib;
+    }
+
+    // clamp total warp length to avoid crazy folding
+    const totalWarpLen = Math.sqrt(warpX * warpX + warpY * warpY);
+    if (totalWarpLen > maxWarp) {
+      const s = maxWarp / totalWarpLen;
+      warpX *= s;
+      warpY *= s;
+    }
+
+    return {
+      x: x0 + warpX,
+      y: y0 + warpY
+    };
+  }
+
+  ctx.save();
+  ctx.strokeStyle = "rgba(120, 160, 255, 0.6)";
+  ctx.lineWidth = 1;
+
+  // Vertical lines
+  for (let x0 = 0; x0 <= canvas.width; x0 += step) {
+    ctx.beginPath();
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      const y0 = t * canvas.height;
+      const p = warpedPoint(x0, y0);
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    }
+    ctx.stroke();
+  }
+
+  // Horizontal lines
+  for (let y0 = 0; y0 <= canvas.height; y0 += step) {
+    ctx.beginPath();
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      const x0 = t * canvas.width;
+      const p = warpedPoint(x0, y0);
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    }
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function resizeCanvas() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  canvas.width = rect.width;
+  canvas.height = rect.height - debugPanel.offsetHeight;
+  centerX = canvas.width / 2;
+  centerY = canvas.height / 2;
+  const maxSimRadius = CONFIG.orbitRadiusRange[1] * 1.3;
+  scale = Math.min(centerX, centerY) / maxSimRadius;
+}
+
+function simToScreen(v) {
+  return {
+    x: centerX + v.x * scale,
+    y: centerY - v.y * scale
+  };
+}
+
+function renderCurvatureField() {
+  const G = CONFIG.G;
+  const bodies = state.bodies;
+  const step = 24; // a bit denser than 32 for smoother look
+  const maxDepth = CONFIG.curvatureMaxDepth;
+  const visualScale = CONFIG.curvatureVisualScale;
+  const gamma = CONFIG.curvatureGamma;
+
+  ctx.save();
+  ctx.globalAlpha = 0.7; // slightly more visible
+
+  for (let sx = 0; sx < canvas.width; sx += step) {
+    for (let sy = 0; sy < canvas.height; sy += step) {
+      const x = (sx - centerX) / scale;
+      const y = (centerY - sy) / scale;
+      let phi = 0;
+
+      for (const b of bodies) {
+        const dx = x - b.position.x;
+        const dy = y - b.position.y;
+        const r = Math.sqrt(dx*dx + dy*dy) + 5; // avoid singularity
+        phi += -G * b.mass / r;
+      }
+
+      // purely visual exaggeration
+      phi *= visualScale;
+
+      const depth = Math.min(maxDepth, Math.abs(phi));
+      let t = depth / maxDepth;      // [0,1]
+      t = Math.pow(t, gamma);        // gamma mapping for contrast
+
+      const blue = 255;
+      const brightness = Math.floor(255 * t);
+      // Slight blue tint for the "well"
+      ctx.fillStyle = `rgba(${brightness}, ${brightness}, ${blue}, ${0.15 + 0.35 * t})`;
+      ctx.fillRect(sx, sy, step + 1, step + 1);
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawKeplerOrbitEllipse(ctx, body, primary) {
+  if (!primary) return;
+
+  const G = CONFIG.G;
+
+  // relative position and velocity (body w.r.t primary)
+  const rx = body.position.x - primary.position.x;
+  const ry = body.position.y - primary.position.y;
+  const vx = body.velocity.x - primary.velocity.x;
+  const vy = body.velocity.y - primary.velocity.y;
+
+  const r = Math.sqrt(rx * rx + ry * ry) || 1e-6;
+  const v2 = vx * vx + vy * vy;
+  const mu = G * (primary.mass + body.mass);
+
+  // specific angular momentum (z-component in 2D)
+  const h = rx * vy - ry * vx;
+
+  // specific orbital energy
+  const energy = v2 / 2 - mu / r;
+  if (!Number.isFinite(energy) || energy >= 0) {
+    // not a bound ellipse (parabolic/hyperbolic) – skip guide
+    return;
+  }
+
+  // semi-latus rectum and eccentricity vector
+  const p = (h * h) / mu; // semi-latus rectum
+
+  // eccentricity vector: e_vec = ((v^2 - mu/r) * r - (r·v) * v) / mu
+  const rv = rx * vx + ry * vy;
+  const factor = (v2 - mu / r);
+  const ex = (factor * rx - rv * vx) / mu;
+  const ey = (factor * ry - rv * vy) / mu;
+  let e = Math.sqrt(ex * ex + ey * ey);
+  if (!Number.isFinite(e)) return;
+
+  // clamp e for safety
+  if (e >= 0.99) e = 0.99;
+
+  // semi-major axis
+  const a = p / (1 - e * e);
+  if (!Number.isFinite(a) || a <= 0) return;
+
+  // orientation: eccentricity vector points towards periapsis
+  let omega = Math.atan2(ey, ex);
+  if (!Number.isFinite(omega) || e < 1e-3) {
+    // nearly circular: fall back to current position direction
+    omega = Math.atan2(ry, rx);
+  }
+
+  const segments = 160;
+  const centerScreen = simToScreen(primary.position);
+
+  ctx.beginPath();
+  for (let i = 0; i <= segments; i++) {
+    const nu = (i / segments) * 2 * Math.PI;  // true anomaly
+    const rOrbit = p / (1 + e * Math.cos(nu));
+
+    const xOrbit = primary.position.x + rOrbit * Math.cos(omega + nu);
+    const yOrbit = primary.position.y + rOrbit * Math.sin(omega + nu);
+
+    const pScreen = simToScreen(new Vec2(xOrbit, yOrbit));
+    if (i === 0) ctx.moveTo(pScreen.x, pScreen.y);
+    else ctx.lineTo(pScreen.x, pScreen.y);
+  }
+  ctx.stroke();
+}
+
+
+function render() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // background
+  ctx.fillStyle = "#05050a";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // optional curvature
+  if (state.showCurvature) {
+    //renderCurvatureField();
+    renderWarpedGrid();
+  }
+
+// draw faint Keplerian orbit guides for planets (ellipses around star)
+ctx.save();
+ctx.strokeStyle = "rgba(255,255,255,0.28)";
+ctx.lineWidth = 1;
+
+for (const b of state.bodies) {
+  if (b.type !== "planet") continue;
+  drawKeplerOrbitEllipse(ctx, b, state.star);
+}
+
+ctx.restore();
+
+// comet trails
+ctx.save();
+ctx.lineWidth = 1.5;
+for (const b of state.bodies) {
+  if (b.type !== "comet" || b.trail.length < 2) continue;
+
+  ctx.beginPath();
+  for (let i = 0; i < b.trail.length; i++) {
+    const pSim = b.trail[i];
+    const p = simToScreen(pSim);
+    if (i === 0) ctx.moveTo(p.x, p.y);
+    else ctx.lineTo(p.x, p.y);
+  }
+  ctx.strokeStyle = "rgba(200, 200, 255, 0.7)";
+  ctx.stroke();
+}
+ctx.restore();
+
+  // draw bodies
+  for (const b of state.bodies) {
+    const p = simToScreen(b.position);
+    ctx.beginPath();
+    ctx.fillStyle = b.color;
+    ctx.arc(p.x, p.y, b.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (b === state.star) {
+      // slight glow
+      const gradient = ctx.createRadialGradient(p.x, p.y, b.radius * 0.4, p.x, p.y, b.radius * 3);
+      gradient.addColorStop(0, "rgba(255,255,255,0.6)");
+      gradient.addColorStop(1, "rgba(255,255,200,0)");
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, b.radius * 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // highlight collision if any
+  if (state.collisionInfo) {
+    ctx.save();
+    ctx.globalAlpha = 0.7;
+    [state.collisionInfo.a, state.collisionInfo.b].forEach(b => {
+      const p = simToScreen(b.position);
+      ctx.beginPath();
+      ctx.strokeStyle = "red";
+      ctx.lineWidth = 3;
+      ctx.arc(p.x, p.y, b.radius + 6, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+// comet aim / preview
+if (state.dragStart && state.dragCurrent) {
+  // show drag vector
+  ctx.save();
+  ctx.strokeStyle = "#00ffcc";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(state.dragStart.x, state.dragStart.y);
+  ctx.lineTo(state.dragCurrent.x, state.dragCurrent.y);
+  ctx.stroke();
+  ctx.restore();
+
+  // show predicted orbit path
+  if (state.cometPreviewPoints && state.cometPreviewPoints.length > 1) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(0, 255, 204, 0.7)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < state.cometPreviewPoints.length; i++) {
+      const pSim = state.cometPreviewPoints[i];
+      const p = simToScreen(pSim);
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+}
+function updateCometPreview() {
+  if (!state.dragStart || !state.dragCurrent) {
+    state.cometPreviewPoints = null;
+    return;
+  }
+
+  const startScreen = state.dragStart;
+  const currentScreen = state.dragCurrent;
+
+  // Same velocity mapping as in handleMouseUp
+  const dxScreen = currentScreen.x - startScreen.x;
+  const dyScreen = currentScreen.y - startScreen.y;
+
+  const startSim = screenToSim(startScreen.x, startScreen.y);
+  const velSim = new Vec2(
+    dxScreen * CONFIG.cometVelocityScale / scale,
+    -dyScreen * CONFIG.cometVelocityScale / scale
+  );
+  //velSim = clampCometVelocityToReasonable(velSim, startSim);
+  // Initialize a test comet
+  const testComet = new Body({
+    id: -1,
+    name: "Preview",
+    type: "comet",
+    mass: CONFIG.cometMass,
+    radius: CONFIG.cometRadius,
+    color: "#bbbbbb",
+    position: new Vec2(startSim.x, startSim.y),
+    velocity: new Vec2(velSim.x, velSim.y)
+  });
+
+  const others = state.bodies; // use current masses and positions
+  const points = [];
+  const steps = 3000;              // increase for longer preview
+  const baseDt = 0.03;            // sim seconds per preview step
+  const dt = baseDt; //* state.timeScale;
+
+  for (let i = 0; i < steps; i++) {
+    computeGravityOnBody(testComet, others, CONFIG.G);
+
+    // integrate only the test comet
+    testComet.velocity.x += testComet.acceleration.x * dt;
+    testComet.velocity.y += testComet.acceleration.y * dt;
+    testComet.position.x += testComet.velocity.x * dt;
+    testComet.position.y += testComet.velocity.y * dt;
+
+    // stop if preview leaves the visible area
+    const pScreen = simToScreen(testComet.position);
+    if (pScreen.x < -50 || pScreen.x > canvas.width + 50 ||
+        pScreen.y < -50 || pScreen.y > canvas.height + 50) {
+      break;
+    }
+
+    points.push(new Vec2(testComet.position.x, testComet.position.y));
+  }
+
+  state.cometPreviewPoints = points;
+}
+
+// ---------- UI: mass table ----------
+
+function buildMassTable() {
+  massTableBody.innerHTML = "";
+  for (const b of state.bodies) {
+    const tr = document.createElement("tr");
+    const nameTd = document.createElement("td");
+    nameTd.textContent = b.name;
+    const massTd = document.createElement("td");
+    const input = document.createElement("input");
+    input.type = "number";
+    input.step = "0.1";
+    input.value = b.mass.toFixed(1);
+    input.addEventListener("change", () => {
+      const v = parseFloat(input.value);
+      if (!isNaN(v) && v > 0) {
+        b.mass = v;
+      }
+    });
+    massTd.appendChild(input);
+    tr.appendChild(nameTd);
+    tr.appendChild(massTd);
+    massTableBody.appendChild(tr);
+  }
+}
+
+// ---------- Comet creation via drag ----------
+
+function screenToSim(x, y) {
+  return new Vec2((x - centerX) / scale, (centerY - y) / scale);
+}
+
+
+function handleMouseDown(evt) {
+  if (!state.isRunning) return; // only allow comets during running simulation
+  const rect = canvas.getBoundingClientRect();
+  state.dragStart = {
+    x: evt.clientX - rect.left,
+    y: evt.clientY - rect.top
+  };
+  state.dragCurrent = { ...state.dragStart };
+  updateCometPreview();
+}
+
+function handleMouseMove(evt) {
+  if (!state.dragStart) return;
+  const rect = canvas.getBoundingClientRect();
+  state.dragCurrent = {
+    x: evt.clientX - rect.left,
+    y: evt.clientY - rect.top
+  };
+  updateCometPreview();
+}
+
+function handleMouseUp(evt) {
+  if (!state.dragStart) return;
+  const rect = canvas.getBoundingClientRect();
+  const end = {
+    x: evt.clientX - rect.left,
+    y: evt.clientY - rect.top
+  };
+
+  const startScreen = state.dragStart;
+  const dxScreen = end.x - startScreen.x;
+  const dyScreen = end.y - startScreen.y;
+
+  const startSim = screenToSim(startScreen.x, startScreen.y);
+  const velSim = new Vec2(
+    dxScreen * CONFIG.cometVelocityScale / scale,
+    -dyScreen * CONFIG.cometVelocityScale / scale
+  );
+  //velSim = clampCometVelocityToReasonable(velSim, startSim);
+  const comet = new Body({
+    id: nextBodyId++,
+    name: "Comet " + nextBodyId,
+    type: "comet",
+    mass: CONFIG.cometMass,
+    radius: CONFIG.cometRadius,
+    color: "#bbbbbb",
+    position: startSim,
+    velocity: velSim
+  });
+  state.bodies.push(comet);
+
+  state.dragStart = null;
+  state.dragCurrent = null;
+  state.cometPreviewPoints = null; // clear prediction
+  statusLine.textContent = "Status: comet launched.";
+}
+
+function handleCanvasClick(evt) {
+  // Only add moons when simulation is NOT running
+  if (state.isRunning) return;
+
+  const rect = canvas.getBoundingClientRect();
+  const mx = evt.clientX - rect.left;
+  const my = evt.clientY - rect.top;
+
+  // find nearest body whose screen-distance <= radius
+  let picked = null;
+  let minDistSq = Infinity;
+
+  for (const b of state.bodies) {
+    const p = simToScreen(b.position);
+    const dx = mx - p.x;
+    const dy = my - p.y;
+    const distSq = dx * dx + dy * dy;
+    const r = b.radius + 4; // little padding
+    if (distSq <= r * r && distSq < minDistSq) {
+      minDistSq = distSq;
+      picked = b;
+    }
+  }
+
+  if (picked) {
+    addMoonToBody(picked);
+  }
+}
+
+// ---------- Animation loop ----------
+
+function step(timestamp) {
+  if (!state.lastTimestamp) state.lastTimestamp = timestamp;
+  const elapsedMs = timestamp - state.lastTimestamp;
+  state.lastTimestamp = timestamp;
+
+  if (state.isRunning) {
+    let dt = CONFIG.baseDt * state.timeScale * (elapsedMs / 16.666);
+    dt = Math.min(dt, CONFIG.maxDt);
+
+    computeGravity(state.bodies, CONFIG.G);
+    integrate(state.bodies, dt);
+    // after integrate: update comet trails
+    for (const b of state.bodies) {
+      if (b.type === "comet") {
+        b.trail.push(new Vec2(b.position.x, b.position.y));
+      if (b.trail.length > CONFIG.cometMaxTrailPoints) {
+        b.trail.shift();
+      }
+    }
+  }
+    // merge instead of stopping
+  resolveCollisions(state.bodies);
+  }
+
+  render();
+  debugPanel.textContent = computeDebugInfo();
+
+  requestAnimationFrame(step);
+}
+
+// ---------- UI wiring ----------
+
+function initUI() {
+  timeScaleSlider = document.getElementById("timeScale");
+  timeScaleLabel = document.getElementById("timeScaleLabel");
+  startBtn = document.getElementById("startBtn");
+  restartBtn = document.getElementById("restartBtn");
+  randomBtn = document.getElementById("randomBtn");
+  curvatureToggle = document.getElementById("curvatureToggle");
+  massTableBody = document.getElementById("massTableBody");
+  debugPanel = document.getElementById("debugPanel");
+  statusLine = document.getElementById("statusLine");
+  curvatureIntensitySlider = document.getElementById("curvatureIntensity");
+  curvatureIntensityLabel = document.getElementById("curvatureIntensityLabel");
+   curvatureIntensitySlider.addEventListener("input", () => {
+    CONFIG.curvatureVisualScale = parseFloat(curvatureIntensitySlider.value);
+    curvatureIntensityLabel.textContent = CONFIG.curvatureVisualScale.toFixed(0) + "x";
+	});
+  timeScaleSlider.addEventListener("input", () => {
+    state.timeScale = parseFloat(timeScaleSlider.value);
+    timeScaleLabel.textContent = state.timeScale.toFixed(1) + "x";
+  });
+
+startBtn.addEventListener("click", () => {
+  if (!state.isRunning) {
+    // 1) planets get orbits around star
+    const planets = state.bodies.filter(b => b.type === "planet");
+    setStableOrbitsAroundStar(state.star, planets, CONFIG.G);
+
+    // 2) moons get orbits around their parent bodies
+    const moons = state.bodies.filter(b => b.type === "moon");
+    for (const moon of moons) {
+      const parent = state.bodies.find(b => b.id === moon.parentId);
+      if (parent) {
+        setStableOrbitAroundBody(parent, moon, CONFIG.G);
+      }
+    }
+
+    state.isRunning = true;
+    startBtn.textContent = "Pause";
+    statusLine.textContent = "Status: running (drag on canvas to add comets).";
+  } else {
+    state.isRunning = false;
+    startBtn.textContent = "Start";
+    statusLine.textContent = "Status: paused.";
+  }
+});
+
+
+  restartBtn.addEventListener("click", () => {
+    state.isRunning = false;
+    state.collisionInfo = null;
+    startBtn.textContent = "Start";
+    generateRandomSystem();
+  });
+
+  randomBtn.addEventListener("click", () => {
+    state.isRunning = false;
+    state.collisionInfo = null;
+    startBtn.textContent = "Start";
+    generateRandomSystem();
+  });
+
+  curvatureToggle.addEventListener("change", () => {
+    state.showCurvature = curvatureToggle.checked;
+  });
+}
+
+// ---------- Bootstrapping ----------
+
+function init() {
+  canvas = document.getElementById("simCanvas");
+  ctx = canvas.getContext("2d");
+  debugPanel = document.getElementById("debugPanel");
+  statusLine = document.getElementById("statusLine");
+
+  window.addEventListener("resize", () => {
+    resizeCanvas();
+  });
+  resizeCanvas();
+
+  initUI();
+  generateRandomSystem();
+
+  canvas.addEventListener("mousedown", handleMouseDown);
+  canvas.addEventListener("mousemove", handleMouseMove);
+  canvas.addEventListener("mouseup", handleMouseUp);
+  canvas.addEventListener("mouseleave", () => {
+  state.dragStart = null;
+  state.dragCurrent = null;
+  state.cometPreviewPoints = null;
+  });
+  canvas.addEventListener("click", handleCanvasClick);
+  requestAnimationFrame(step);
+}
+
+window.addEventListener("load", init);
+</script>
+</body>
+</html>
